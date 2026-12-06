@@ -36,6 +36,19 @@ docker compose exec -T backend python -m scripts.seed_demo
 - 值班员走 `/banquets/{code}/placards`、`/placards/{code}/sightings` 和 `/placards/{code}/hall-reviews` 写牌和提交文本复核。
 - `GET /banquets/{code}/floor` 对比现状与当前稿，`POST /banquets/{code}/halls/{hall}/sweeps` 各自巡查，管理员用 `/banquets/{code}/opening` 签发。
 
+## 寻牌值班
+
+值班员按当班名额（`quota`）派发有连续编号的寻牌，兼顾"早查错厅嫌疑大的"和"别让老缺牌空等"：
+
+1. `POST /tracing/shifts` 开班（同宴席同时只许一个在值班次），`POST /tracing/shifts/{code}/handover` 交班。
+2. `POST /tracing/items` 登记新报疑似错厅牌：综合称谓分厅模型的期望厅分数与最近实物摆位见证算 0~1 嫌疑分（高/中/低），并把候选厅快照、座次稿版本和中文缘由落库。模型样本不足时记 `model_error`，按中性嫌疑处理。
+3. 待查队列分两条：`new_suspect`（新报）与 `carryover`（上一班落选）。`POST /tracing/claims` 领牌——剩余名额够两块时两条队列各保一席并交替派发；同队列内按"嫌疑分 + 等待时长权重"排序。可传 `placard` 指定牌号，但必须落在当前保留席的队列，否则 409 提示先领另一类。
+4. 领牌返回连续编号（`claim_no`）、票号 `ticket_ref` 和写清缘由的 `reason`（队列类别、嫌疑档位、等待时长、模型依据）。
+5. 并发与一致性由数据库保证：班次行 `FOR UPDATE` 串行化领取，`tracing_claims` 对 `(shift,item)`、`(shift,placard)`、`(shift,claim_no)` 建唯一约束，同牌一班只派一次，两人同时提交共用同一批名额。
+6. 晚到的找回通过 `POST /placards/{code}/sightings` 写入实物见证后，按牌号自动把待查项置为 `withdrawn` 并记录见证 id；已领过的牌不释放、仍占当班名额。
+7. 交班时所有未找回项（含已领未找回）转为下一班 `carryover`；交班后开 open 新班次仍可继续派这些牌。分厅模型只产生嫌疑快照，不写入 `placard_sightings`，因此推测厅别不算摆位见证。
+8. `GET /tracing/board/{code}` 看在值班次、各状态计数与领牌流水，`GET /tracing/items/{code}` 列全部待查项。
+
 | 组件 | 用途 |
 |---|---|
 | Python 3.12 / FastAPI | 宴务、权限和开放接口 |
